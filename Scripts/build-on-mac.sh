@@ -39,7 +39,8 @@ build() {
     fi
 }
 
-run() { build 2>&1 | tee build.log.partial; mv build.log.partial build.log; echo "== FINISHED"; }
+# PDFKit on macOS 28 logs two lines for every styled string.
+run() { build 2>&1 | grep --line-buffered -v attributedStringScaled | tee build.log.partial; mv build.log.partial build.log; echo "== FINISHED"; }
 run
 [[ "${1:-}" == "--watch" ]] || exit 0
 

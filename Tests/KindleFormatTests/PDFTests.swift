@@ -101,13 +101,41 @@ private func makePDF(text: Bool = true) throws -> URL {
     let file = try KF8File(data: KF8Writer.write(document))
     let text = String(decoding: try file.rawText(), as: UTF8.self)
     #expect(text.contains("Line 11 of a paragraph"))
-    #expect(try file.index(at: file.skeletonIndex).entries.count == 3)
+    #expect(try file.index(at: file.skeletonIndex).entries.count == 4)  // three chapters and the contents page the writer adds
 }
 
 @Test func refusesAScan() throws {
     let url = try makePDF(text: false)
     defer { try? FileManager.default.removeItem(at: url) }
     #expect(throws: Converter.ConversionError.self) { try PDFConverter.read(url) }
+}
+
+/// The same promise on real books: calibre's own files, and whatever else is in the library.
+/// Nothing but the headers may differ, or a reading position on the Kindle would drift.
+@Test func patchingRealBooksChangesOnlyTheHeaders() throws {
+    var edited = EbookMetadata(title: "Patched title with ľščťžýáí")
+    edited.authors = ["First Author", "Second Author"]
+    edited.comments = String(repeating: "A long description. ", count: 600)
+    for url in corpusFiles(withExtension: "azw3") + corpusFiles(withExtension: "mobi") {
+        let name = url.lastPathComponent
+        let original = try Data(contentsOf: url)
+        guard let patched = MOBIMetadataPatcher.patched(original, with: edited) else { continue }
+        let read = try MOBIReader.metadata(of: patched, fallbackTitle: "")
+        #expect(read.title == edited.title, "\(name)")
+        #expect(read.authors == edited.authors, "\(name)")
+        #expect(read.cover == (try MOBIReader.metadata(of: original, fallbackTitle: "")).cover, "\(name)")
+        if let id = MOBIReader.kindleIdentity(of: original) {
+            #expect(MOBIReader.kindleIdentity(of: patched) == id, "\(name)")
+        }
+        let before = try MOBIReader.recordOffsets(original) + [original.count]
+        let after = try MOBIReader.recordOffsets(patched) + [patched.count]
+        let changed = (0..<before.count - 1).filter {
+            original.subdata(in: before[$0]..<before[$0 + 1]) != patched.subdata(in: after[$0]..<after[$0 + 1])
+        }
+        // Record 0, and the KF8 header of a file that holds both formats.
+        #expect(changed.first == 0 && changed.count <= 2, "\(name): \(changed)")
+        print("patched \(name): records changed \(changed) of \(before.count - 1)")
+    }
 }
 
 @Test func patchingDetailsLeavesTheTextAlone() throws {

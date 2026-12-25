@@ -12,6 +12,15 @@ func corpusFiles(withExtension ext: String) -> [URL] {
     return walker.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == ext }
 }
 
+/// The AZW3 files calibre itself wrote. A library also collects books from elsewhere, made by
+/// other tools with other habits, and those are no reference for the format.
+func calibreAZW3Files() -> [URL] {
+    corpusFiles(withExtension: "azw3").filter {
+        guard let data = try? Data(contentsOf: $0, options: .mappedIfSafe) else { return false }
+        return data.prefix(64 * 1024).range(of: Data("calibre (".utf8)) != nil
+    }
+}
+
 /// A reader for the structures `KF8Writer` emits — deliberately independent of the writer, and
 /// **proved against calibre's own AZW3 files first** (see `KF8CorpusTests`). A validator that
 /// agrees only with the code it is validating proves nothing; one that parses 30 files calibre

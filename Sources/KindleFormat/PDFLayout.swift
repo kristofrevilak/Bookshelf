@@ -61,7 +61,9 @@ enum PDFLayout {
             result = result.replacingOccurrences(of: "\u{E003}\(joint)\u{E002}", with: joint)
             result = result.replacingOccurrences(of: "\u{E001}\(joint)\u{E000}", with: joint)
         }
+        // Line ends are joined by now; any soft hyphen left is an invisible leftover.
         for (from, to) in [
+            ("\u{AD}", ""),
             ("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"),
             ("\u{E000}", "<i>"), ("\u{E001}", "</i>"), ("\u{E002}", "<b>"), ("\u{E003}", "</b>"),
         ] {

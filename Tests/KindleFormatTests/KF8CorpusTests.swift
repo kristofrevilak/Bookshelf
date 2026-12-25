@@ -7,7 +7,7 @@ import Testing
 /// real format — which is the only thing that makes it useful for checking our own writer.
 @Suite struct KF8CorpusTests {
     @Test func readsEveryCorpusFile() throws {
-        let urls = corpusFiles(withExtension: "azw3")
+        let urls = calibreAZW3Files()
         guard !urls.isEmpty else { return }
 
         for url in urls {
@@ -51,7 +51,7 @@ import Testing
     ///   geometry as `[start, length, start, length]`. The control byte says so, so it decodes
     ///   correctly; only the first copy carries meaning.
     @Test func skeletonsAndChunksRebuildTheDocument() throws {
-        let urls = corpusFiles(withExtension: "azw3")
+        let urls = calibreAZW3Files()
         guard !urls.isEmpty else { return }
 
         for url in urls.prefix(10) {
@@ -151,7 +151,7 @@ import Testing
     }
 
     @Test func calibreFilesHoldTheInvariant() throws {
-        let urls = corpusFiles(withExtension: "azw3")
+        let urls = calibreAZW3Files()
         guard !urls.isEmpty else { return }
         for url in urls { try check(try KF8File(url: url), url.lastPathComponent) }
     }
@@ -224,7 +224,7 @@ import Testing
     }
 
     @Test func calibreNCXTreesHoldTheRules() throws {
-        let urls = corpusFiles(withExtension: "azw3")
+        let urls = calibreAZW3Files()
         guard !urls.isEmpty else { return }
         var nested = 0
         for url in urls {

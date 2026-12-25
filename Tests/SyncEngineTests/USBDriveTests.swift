@@ -279,9 +279,9 @@ private func makeAZW3(asin: String?, cover: Data? = nil, title: String = "Thumbn
     // On the device, the way calibre writes them: author-sort folder, uuid as ASIN.
     let folder = documents.appending(path: "Camus, Albert")
     try FileManager.default.createDirectory(at: folder.appending(path: "Stranger, The - Albert Camus.sdr"), withIntermediateDirectories: true)
-    let stranger = makeAZW3(asin: listed.uuid)
+    let stranger = makeAZW3(asin: listed.uuid, title: "The Stranger", authors: ["Albert Camus"])
     try stranger.write(to: folder.appending(path: "Stranger, The - Albert Camus.azw3"))
-    try makeAZW3(asin: unlisted.uuid).write(to: folder.appending(path: "Fall, The - Albert Camus.azw3"))
+    try makeAZW3(asin: unlisted.uuid, title: "The Fall", authors: ["Albert Camus"]).write(to: folder.appending(path: "Fall, The - Albert Camus.azw3"))
     try Data().write(to: folder.appending(path: "._Fall, The - Albert Camus.azw3"))
     // Amazon's own downloads: never listed, never matched, never written.
     try FileManager.default.createDirectory(at: documents.appending(path: "Downloads/Items01"), withIntermediateDirectories: true)
@@ -369,8 +369,11 @@ private func makeAZW3(asin: String?, cover: Data? = nil, title: String = "Thumbn
     try "".write(to: documents.appending(path: "My Clippings.txt"), atomically: true, encoding: .utf8)
     let books = try store.books()
     let plan = try engine.plan(books: books, manifest: manifest)
-    #expect(plan.upToDate.map(\.uuid).contains(guide.uuid))
-    #expect(!plan.send.contains { $0.book.uuid == guide.uuid })
+    // (Its title has a curly apostrophe where the library's is straight, so the library's
+    // spelling is written into that same file; the book itself is not sent.)
+    let update = try #require(plan.send.first { $0.book.uuid == guide.uuid })
+    #expect(update.reason == .details)
+    #expect(update.conversion == nil && update.replaces == nil)
 
     // What is left over is offered for cleanup, described from the file itself; the Kindle's
     // own clippings file never is.
