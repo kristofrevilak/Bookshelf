@@ -17,3 +17,6 @@ Derived/
 *.p12
 *.p8
 p12-password
+build.log
+build.log.partial
+trial/

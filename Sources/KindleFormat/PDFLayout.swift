@@ -98,6 +98,12 @@ enum PDFLayout {
             waiting = []
         }
 
+        func extend(_ text: String) {
+            guard var open = current else { return }
+            open.text = join(open.text, text, words: words)
+            current = open
+        }
+
         var previous: Line?
         var previousPage = -1
         var previousColumn = (left: 0.0, right: 0.0)
@@ -132,7 +138,7 @@ enum PDFLayout {
                     let kind: Kind = line.size >= 1.45 * body ? .heading1 : .heading2
                     if current?.kind == kind, previousPage == pageIndex, let previous,
                        line.y - previous.y > 0, line.y - previous.y < 2.2 * line.size {
-                        current?.text = join(current?.text ?? "", text, words: words)
+                        extend(text)
                     } else {
                         flush()
                         current = Block(kind: kind, text: text, page: pageIndex)
@@ -174,7 +180,7 @@ enum PDFLayout {
                     flush()
                     current = Block(kind: .paragraph, text: text, page: pageIndex)
                 } else {
-                    current?.text = join(current?.text ?? "", text, words: words)
+                    extend(text)
                 }
                 previous = line
                 previousPage = pageIndex
