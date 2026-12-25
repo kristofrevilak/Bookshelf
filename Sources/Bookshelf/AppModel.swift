@@ -119,6 +119,13 @@ final class AppModel {
     /// Books queued for the device-removal confirmation dialog; empty means the dialog is
     /// dismissed. Set directly by `requestRemoval` when confirmation is off.
     var pendingRemoval: [Book] = []
+    /// A file type queued for the "delete from library" confirmation.
+    var pendingFormatDeletion: FormatDeletion?
+
+    struct FormatDeletion: Sendable {
+        var format: String
+        var books: [Book]
+    }
     /// Device files (paths in documents/) queued for the delete confirmation in "On device".
     var pendingOrphanDeletion: [String] = []
     /// Selection in the "Not in your library" list under "On device".
@@ -891,6 +898,33 @@ final class AppModel {
             }
         }
         return (converted, failures)
+    }
+
+    /// File types that can be deleted from these books, with the books each applies to. A
+    /// book's only file is never offered.
+    func deletableFormats(of books: [Book]) -> [FormatDeletion] {
+        let candidates = books.filter { $0.formats.count > 1 }
+        return Set(candidates.flatMap { $0.formats.map(\.format) }).sorted().map { name in
+            FormatDeletion(format: name, books: candidates.filter { $0.format(name) != nil })
+        }
+    }
+
+    func deleteFormat(_ deletion: FormatDeletion) async {
+        guard let store, syncProgress == nil else { return }
+        var deleted = 0
+        var failure: String?
+        for book in deletion.books {
+            do {
+                try store.removeFormat(deletion.format, from: book)
+                deleted += 1
+            } catch {
+                failure = "\(book.title): \(error.localizedDescription)"
+            }
+        }
+        loadLibrary()
+        lastSyncSummary = failure.map { "Could not delete \(deletion.format) — \($0)" }
+            ?? "\(deletion.format) moved to the Trash: \(Plural.books(deleted))"
+        await refreshPlan()
     }
 
     func revealInFinder(_ books: [Book]) {

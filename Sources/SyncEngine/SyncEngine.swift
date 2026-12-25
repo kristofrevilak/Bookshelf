@@ -292,7 +292,7 @@ public final class SyncEngine {
                 continue
             }
 
-            if retarget || Self.contentChanged(entry: entry, deviceFile: existing, format: format) {
+            if retarget || Self.contentChanged(entry: entry, deviceFile: existing, book: book, format: format) {
                 plan.send.append(SendItem(
                     book: book, format: format, filename: sendName,
                     reason: .changed, conversion: target,
@@ -370,12 +370,18 @@ public final class SyncEngine {
     /// the copy was sent. Byte size alone is not enough: calibre rewrites EXTH metadata
     /// during transfer, so its copies differ from the library file by a few bytes.
     static func isStale(entry: DeviceManifest.Entry, deviceFile: DeviceFile, book: Book, format: BookFormat) -> Bool {
-        contentChanged(entry: entry, deviceFile: deviceFile, format: format) || editedSince(entry, book: book)
+        contentChanged(entry: entry, deviceFile: deviceFile, book: book, format: format) || editedSince(entry, book: book)
     }
 
     /// The book itself is different: a new file has to go over.
-    static func contentChanged(entry: DeviceManifest.Entry, deviceFile: DeviceFile, format: BookFormat) -> Bool {
+    static func contentChanged(
+        entry: DeviceManifest.Entry, deviceFile: DeviceFile, book: Book, format: BookFormat
+    ) -> Bool {
         if entry.deviceSize > 0, entry.deviceSize != Int64(deviceFile.size) { return true }
+        // The file this copy came from was deleted from the library. That is tidying up, not a
+        // new version: the Kindle keeps its copy, and the reading position with it.
+        let ext = (deviceFile.filename as NSString).pathExtension.lowercased()
+        if book.format(entry.format) == nil, thumbnailExtensions.contains(ext) { return false }
         if let sourceSize = entry.sourceSize, sourceSize != format.size { return true }
         return false
     }

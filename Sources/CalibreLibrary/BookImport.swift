@@ -150,6 +150,25 @@ extension CalibreLibraryStore {
         return stored
     }
 
+    /// Takes one format out of a book. The file goes to the Trash, not away for good, and the
+    /// book's last format is refused: what would be left is an entry with nothing to read.
+    ///
+    /// `last_modified` stays as it is. Nothing about the book changed, and moving it would make
+    /// the copy on the Kindle look out of date.
+    public func removeFormat(_ name: String, from book: Book) throws {
+        guard !isReadOnly else { throw CalibreError.readOnly }
+        guard let current = try books().first(where: { $0.id == book.id }),
+              let format = current.format(name), current.formats.count > 1
+        else { return }
+        let file = current.url(of: format, in: root)
+        if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
+            try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+        }
+        try database.run(
+            "DELETE FROM data WHERE book = ? AND format = ?", [.integer(book.id), .text(format.format)]
+        )
+    }
+
     /// A book already in the library with the same title and author.
     public func duplicate(ofTitle title: String, authors: [String]) throws -> Book? {
         let sort = CalibreFunctions.authorSort(of: authors.isEmpty ? ["Unknown"] : authors)

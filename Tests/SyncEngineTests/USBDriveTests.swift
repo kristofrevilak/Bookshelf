@@ -571,3 +571,39 @@ private func makeAZW3(asin: String?, cover: Data? = nil, title: String = "Thumbn
     #expect(names == ["Simulacra - Baudrillard.azw3"])
     #expect(try plan().isEmpty)
 }
+
+/// Deleting the AZW3 of a book that is on the Kindle must not make the next sync convert the
+/// EPUB again and send that over the copy being read.
+@Test func deletingAFileTypeLeavesTheKindleAlone() throws {
+    let temp = FileManager.default.temporaryDirectory.appending(path: "bookshelf-format-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+    let root = try makeKindleVolume()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try CalibreLibraryStore.create(at: temp.appending(path: "Library"))
+    let azw3 = temp.appending(path: "b.azw3")
+    let epub = temp.appending(path: "b.epub")
+    try makeAZW3(asin: nil, title: "Stoner", authors: ["John Williams"]).write(to: azw3)
+    try Data("an epub".utf8).write(to: epub)
+    let book = try store.add(fileAt: azw3, metadata: NewBook(title: "Stoner", authors: ["John Williams"]))
+    _ = try store.addFormat(fileAt: epub, to: book)
+
+    let engine = SyncEngine(library: store, device: try VolumeKindleStorage(root: root))
+    engine.writesThumbnails = false
+    _ = try engine.execute(
+        engine.plan(books: try store.books(), manifest: DeviceManifest()), manifest: DeviceManifest()
+    )
+
+    let both = try #require(try store.books().first)
+    let file = both.url(of: try #require(both.format("AZW3")), in: store.root)
+    try store.removeFormat("AZW3", from: both)
+    let left = try #require(try store.books().first)
+    #expect(left.formats.map(\.format) == ["EPUB"])
+    #expect(left.lastModified == both.lastModified)
+    #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+    #expect(try engine.plan(books: [left], manifest: engine.loadManifest()).isEmpty)
+
+    // The last one stays.
+    try store.removeFormat("EPUB", from: left)
+    #expect(try store.books().first?.formats.count == 1)
+}

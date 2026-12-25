@@ -89,6 +89,22 @@ struct ContentView: View {
             Text(model.ejectAlert ?? "")
         }
         .confirmationDialog(
+            formatDeletionPrompt,
+            isPresented: Binding(
+                get: { model.pendingFormatDeletion != nil },
+                set: { if !$0 { model.pendingFormatDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: model.pendingFormatDeletion
+        ) { deletion in
+            Button("Move \(deletion.format) to Trash", role: .destructive) {
+                Task { await model.deleteFormat(deletion) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Other file types of the book stay in the library. A copy on the Kindle is not touched.")
+        }
+        .confirmationDialog(
             removalPrompt,
             isPresented: Binding(
                 get: { !model.pendingRemoval.isEmpty },
@@ -109,6 +125,13 @@ struct ContentView: View {
         // both launching with the cable in and plugging it in later.
         .task { await model.watchDevice() }
         .overlay(alignment: .bottom) { SyncStatusBar() }
+    }
+
+    private var formatDeletionPrompt: String {
+        guard let deletion = model.pendingFormatDeletion else { return "" }
+        return deletion.books.count == 1
+            ? "Delete the \(deletion.format) of “\(deletion.books[0].title)”?"
+            : "Delete the \(deletion.format) of \(Plural.books(deletion.books.count))?"
     }
 
     private var removalPrompt: String {
@@ -289,6 +312,19 @@ struct BookTable: View {
             if !model.convertible(chosen).isEmpty {
                 Button("Convert to AZW3", systemImage: "wand.and.sparkles") {
                     Task { await model.convertToAZW3(chosen) }
+                }
+                .disabled(model.syncProgress != nil)
+            }
+            let deletable = model.deletableFormats(of: chosen)
+            if !deletable.isEmpty {
+                Menu("Delete File Type", systemImage: "trash") {
+                    ForEach(deletable, id: \.format) { deletion in
+                        Button(chosen.count == 1
+                            ? "\(deletion.format)…"
+                            : "\(deletion.format) (\(Plural.books(deletion.books.count)))…") {
+                            model.pendingFormatDeletion = deletion
+                        }
+                    }
                 }
                 .disabled(model.syncProgress != nil)
             }

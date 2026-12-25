@@ -84,6 +84,15 @@ struct BookDetailView: View {
                                 Spacer()
                                 Text(ByteCountFormatter.string(fromByteCount: format.size, countStyle: .file))
                                     .foregroundStyle(.secondary)
+                                Button("Delete \(format.format)…", systemImage: "trash") {
+                                    model.pendingFormatDeletion = .init(format: format.format, books: [book])
+                                }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .disabled(book.formats.count < 2 || model.syncProgress != nil)
+                                .help(book.formats.count < 2
+                                    ? "The only file of this book"
+                                    : "Delete the \(format.format) from the library")
                             }
                         }
                     }

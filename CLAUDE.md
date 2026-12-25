@@ -178,6 +178,10 @@ so it is tested with made-up lines. Its thresholds were tuned on 22 real PDFs wi
 "paragraphs starting in lower case" as the error measure. Pictures are found by scanning the page's
 operators and rendered from the page, which sidesteps every PDF image codec. No OCR.
 
+**Deleting a file type.** `CalibreLibraryStore.removeFormat` moves one format to the Trash (never a
+book's last one) without touching `last_modified`. `contentChanged` then ignores a copy whose source
+format is gone from the library, so the Kindle's copy is not replaced by a new conversion.
+
 **Dates.** The library table's "Added" is calibre's `timestamp`. "On Kindle" comes from
 `SyncPlan.onDeviceSince`: the manifest's `sentAt` for our sends, else the device file's
 modification date (calibre's copy time). Our writes stamp the file with the send time.

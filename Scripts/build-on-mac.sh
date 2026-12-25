@@ -9,7 +9,7 @@
 #             Stops by itself after an hour, or with Ctrl-C.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-export BOOKSHELF_VERSION="${BOOKSHELF_VERSION:-0.6.0}"
+export BOOKSHELF_VERSION="${BOOKSHELF_VERSION:-0.6.1}"
 
 # Without Xcode, Swift Testing sits in a place SwiftPM does not search.
 flags=()
