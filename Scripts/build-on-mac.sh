@@ -7,6 +7,8 @@
 #
 #   --watch   afterwards, look for new commits on GitHub every 15 seconds and build those too.
 #             Stops by itself after an hour, or with Ctrl-C.
+#   --install afterwards, replace /Applications/Bookshelf.app and open it — only if the app was
+#             built and every test passed, bar the known ones below.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export BOOKSHELF_VERSION="${BOOKSHELF_VERSION:-0.6.1}"
@@ -42,6 +44,27 @@ build() {
 # PDFKit on macOS 28 logs two lines for every styled string.
 run() { build 2>&1 | grep --line-buffered -v attributedStringScaled | tee build.log.partial; mv build.log.partial build.log; echo "== FINISHED"; }
 run
+
+if [[ "${1:-}" == "--install" ]]; then
+    # These two judge the tables of contents of whatever EPUBs are in the library, and some
+    # publishers' are out of order. calibre's own conversions trip over them too.
+    known='calibreNCXTreesHoldTheRules|ourNCXTreesHoldTheRules'
+    failed="$(grep -oE '✘ Test [A-Za-z]+\(\)' build.log | sort -u | grep -vE "$known")"
+    if ! grep -q '^== APP OK' build.log || ! grep -q 'Test run with' build.log || [[ -n "$failed" ]]; then
+        echo "NOT INSTALLED - something failed. The app you have is unchanged."
+        [[ -n "$failed" ]] && echo "$failed"
+        exit 1
+    fi
+    osascript -e 'quit app "Bookshelf"' >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Bookshelf >/dev/null || break; sleep 1; done
+    if pgrep -x Bookshelf >/dev/null; then echo "NOT INSTALLED - Bookshelf is still open. Quit it and try again."; exit 1; fi
+    # Copied first and swapped after, so a failed copy never leaves you without an app.
+    new=/Applications/.Bookshelf-new.app
+    rm -rf "$new"
+    ditto build/Bookshelf.app "$new" && rm -rf /Applications/Bookshelf.app && mv "$new" /Applications/Bookshelf.app \
+        && open /Applications/Bookshelf.app && echo "INSTALLED Bookshelf $BOOKSHELF_VERSION"
+    exit
+fi
 [[ "${1:-}" == "--watch" ]] || exit 0
 
 end=$((SECONDS + 3600))
