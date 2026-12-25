@@ -19,6 +19,9 @@ public struct DeviceManifest: Codable, Sendable {
         /// put back when the firmware deletes it. Optional, so manifests written before it
         /// existed still decode.
         public var thumbnail: String?
+        /// The library's title, authors and so on have been written into this copy. Absent on
+        /// entries from before Bookshelf did that; those are checked against the file itself.
+        public var detailsWritten: Bool?
 
         public init(
             filename: String,
@@ -27,7 +30,8 @@ public struct DeviceManifest: Codable, Sendable {
             sourceModified: Date? = nil,
             format: String,
             sentAt: Date,
-            thumbnail: String? = nil
+            thumbnail: String? = nil,
+            detailsWritten: Bool? = nil
         ) {
             self.filename = filename
             self.deviceSize = deviceSize
@@ -36,6 +40,7 @@ public struct DeviceManifest: Codable, Sendable {
             self.format = format
             self.sentAt = sentAt
             self.thumbnail = thumbnail
+            self.detailsWritten = detailsWritten
         }
     }
 

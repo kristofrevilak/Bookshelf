@@ -322,6 +322,9 @@ final class AppModel {
         do {
             try store.update(book)
             loadLibrary()
+            // The edit makes the copy on the Kindle out of date; without a new plan the Send
+            // button would not know.
+            Task { await refreshPlan() }
         } catch {
             libraryState = .failed(error.localizedDescription)
         }
@@ -576,7 +579,11 @@ final class AppModel {
         guard isConnected else { return }
         let epoch = deviceEpoch
         do {
-            let fresh = try await device.plan(books: books, target: Preferences.shared.conversionTarget)
+            let fresh = try await device.plan(
+                books: books,
+                target: Preferences.shared.conversionTarget,
+                convertPDFs: Preferences.shared.convertPDFs
+            )
             guard epoch == deviceEpoch else { return }
             setPlan(fresh)
         } catch {
@@ -612,7 +619,6 @@ final class AppModel {
         // Books about to be converted on the way out get their AZW3 saved into the library
         // first, the way calibre does, so the library keeps it and the sync sends it as-is.
         // Only books in this run, and only AZW3 — a MOBI target stays a cache-only conversion.
-        var conversionFailures: [String] = []
         if Preferences.shared.saveConversionsToLibrary, Preferences.shared.conversionTarget == .azw3,
            let store {
             let ids = only ?? Set((plan?.send ?? []).map(\.book.id))
@@ -620,8 +626,8 @@ final class AppModel {
                 .filter { ids.contains($0.book.id) && $0.conversion == .azw3 }
                 .map(\.book)
             if !toConvert.isEmpty {
-                let result = await convertIntoLibrary(toConvert, store: store, flag: flag)
-                conversionFailures = result.failures
+                // Failures are reported by the sync itself, which meets the same books again.
+                _ = await convertIntoLibrary(toConvert, store: store, flag: flag)
                 guard epoch == deviceEpoch, !flag.isCancelled else {
                     loadLibrary()
                     if flag.isCancelled { lastSyncSummary = "Sync cancelled" }
@@ -657,6 +663,7 @@ final class AppModel {
                 books: books,
                 only: only,
                 target: Preferences.shared.conversionTarget,
+                convertPDFs: Preferences.shared.convertPDFs,
                 pruneCache: Preferences.shared.pruneCacheAfterSync,
                 fixThumbnails: Preferences.shared.fixCoverThumbnails,
                 shouldStop: { flag.isCancelled }
@@ -675,10 +682,13 @@ final class AppModel {
             guard epoch == deviceEpoch else { return }
             // A USB-drive Kindle only picks new books up once it is ejected.
             let ejectHint = isUSBDrive && !done.send.isEmpty ? " — eject the Kindle to see them" : ""
-            let failed = conversionFailures.isEmpty ? "" : " — \(conversionFailures.count) could not be converted"
+            let sent = done.send.count - done.skipped.count
+            var notes = ""
+            if !done.sentAsPDF.isEmpty { notes += " — \(done.sentAsPDF.count) stayed PDF (no text to convert)" }
+            if !done.skipped.isEmpty { notes += " — could not convert: \(done.skipped.joined(separator: ", "))" }
             lastSyncSummary = flag.isCancelled
                 ? "Sync cancelled"
-                : (done.send.isEmpty ? "Everything was up to date" : "Books sent: \(done.send.count)\(ejectHint)") + failed
+                : (done.send.isEmpty ? "Everything was up to date" : "Books sent: \(sent)\(ejectHint)") + notes
             deviceState = .connected(try await device.snapshot())
             await refreshPlan()
         } catch {
@@ -817,7 +827,7 @@ final class AppModel {
         guard let store, syncProgress == nil else { return }
         let candidates = convertible(chosen)
         guard !candidates.isEmpty else {
-            lastSyncSummary = "Nothing to convert — already AZW3, or no EPUB, FB2 or CBZ"
+            lastSyncSummary = "Nothing to convert — already AZW3, or no EPUB, PDF, FB2 or CBZ"
             return
         }
 
@@ -859,13 +869,19 @@ final class AppModel {
             let asin = book.uuid
             do {
                 // The writers are pure and CPU-bound: off the main actor, one book at a time.
+                let details = EbookMetadata(book: book)
                 let output = try await Task.detached(priority: .userInitiated) {
                     let directory = FileManager.default.temporaryDirectory
                         .appending(path: "bookshelf-convert-\(UUID().uuidString)")
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    return try Converter.convert(
+                    let converted = try Converter.convert(
                         input, to: directory.appending(path: "book.azw3"), target: .azw3, asin: asin
                     )
+                    // The source knows its own title; the library may know a better one.
+                    if let patched = MOBIMetadataPatcher.patched(try Data(contentsOf: converted), with: details) {
+                        try patched.write(to: converted, options: .atomic)
+                    }
+                    return converted
                 }.value
                 defer { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
                 _ = try store.addFormat(fileAt: output, to: book)
@@ -973,6 +989,7 @@ extension AppModel {
     func importFiles(_ urls: [URL]) {
         guard let store else { return }
         var summary = ImportSummary()
+        var imported: Set<Book.ID> = []
 
         for url in urls where Self.importableExtensions.contains(url.pathExtension.lowercased()) {
             let needsScope = url.startAccessingSecurityScopedResource()
@@ -997,12 +1014,14 @@ extension AppModel {
                 if let existing = try store.duplicate(ofTitle: newBook.title, authors: newBook.authors) {
                     if existing.format(format) == nil {
                         _ = try store.addFormat(fileAt: url, to: existing)
+                        imported.insert(existing.id)
                         summary.formatsAdded.append("\(existing.title) (+\(format))")
                     } else {
                         summary.duplicates.append(existing.title)
                     }
                 } else {
                     let book = try store.add(fileAt: url, metadata: newBook)
+                    imported.insert(book.id)
                     summary.added.append(book.title)
                 }
             } catch {
@@ -1012,6 +1031,21 @@ extension AppModel {
 
         importSummary = summary
         loadLibrary()
-        Task { await refreshPlan() }
+        Task { await convertImported(imported) }
+    }
+
+    /// Gives newly added books their AZW3 right away, under the same settings a sync follows.
+    /// While a sync is running they are left for the next one, which converts what it sends.
+    private func convertImported(_ ids: Set<Book.ID>) async {
+        let preferences = Preferences.shared
+        let candidates = convertible(books.filter { ids.contains($0.id) }).filter {
+            preferences.convertPDFs || Self.conversionSource(for: $0)?.format.uppercased() != "PDF"
+        }
+        if preferences.saveConversionsToLibrary, preferences.conversionTarget == .azw3,
+           syncProgress == nil, !candidates.isEmpty {
+            await convertToAZW3(candidates)
+        } else {
+            await refreshPlan()
+        }
     }
 }

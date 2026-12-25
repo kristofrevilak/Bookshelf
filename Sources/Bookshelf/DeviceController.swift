@@ -113,8 +113,9 @@ actor DeviceController {
 
     /// `target` is read from `Preferences` on the main actor and handed over as a value —
     /// `Preferences` is `@MainActor` and must never be reached from inside this actor.
-    func plan(books: [Book], target: ConversionTarget) throws -> SyncPlan {
+    func plan(books: [Book], target: ConversionTarget, convertPDFs: Bool) throws -> SyncPlan {
         let engine = try requireEngine()
+        engine.convertsPDFs = convertPDFs
         engine.conversionTarget = target
         return try engine.plan(books: books, manifest: engine.reconciledManifest(books: books))
     }
@@ -129,6 +130,7 @@ actor DeviceController {
         books: [Book],
         only: Set<Book.ID>? = nil,
         target: ConversionTarget,
+        convertPDFs: Bool,
         pruneCache: Bool = false,
         fixThumbnails: Bool = true,
         shouldStop: @Sendable @escaping () -> Bool,
@@ -137,11 +139,14 @@ actor DeviceController {
         let engine = try requireEngine()
         engine.conversionTarget = target
         engine.writesThumbnails = fixThumbnails
+        engine.convertsPDFs = convertPDFs
         let manifest = try engine.reconciledManifest(books: books)
         let scope = only.map { ids in books.filter { ids.contains($0.id) } } ?? books
-        let plan = try engine.plan(books: scope, manifest: manifest)
+        var plan = try engine.plan(books: scope, manifest: manifest)
         if !plan.isEmpty || manifest.adoptedFromCalibre {
             _ = try engine.execute(plan, manifest: manifest, onProgress: progress, shouldStop: shouldStop)
+            plan.skipped = engine.skipped
+            plan.sentAsPDF = engine.sentAsPDF
             if pruneCache { engine.pruneConversionCache(books: books) }
         }
         // Also covers books that were already on the device — sent by calibre, or before

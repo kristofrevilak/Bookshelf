@@ -160,6 +160,24 @@ Conversion ▸ "Save converted books to the library" (on by default, AZW3 target
 (`convertIntoLibrary`, shared with Convert to AZW3), reloads, re-plans, then syncs — so the AZW3
 is a real format and goes out as-is. Already-sent books are untouched (see retargeting above).
 
+Books are also converted when they are added (`AppModel.convertImported`), under the same settings.
+PDF ranks below MOBI and is skipped with "Convert PDFs" off. A PDF that will not convert (a scan)
+goes over as a PDF (`SyncPlan.sentAsPDF`); any other failure leaves that book out (`skipped`) rather
+than stopping the sync.
+
+**Details.** The Kindle shows the file's own metadata, so library edits must be written into the file:
+`MOBIMetadataPatcher` rebuilds record 0 and copies every other record verbatim. Outgoing books are
+patched on send. For a copy already on the Kindle an edit plans a `.details` item, which patches the
+*device's* file in place — same name, same ASIN, same text — so reading positions hold and calibre's
+copies are never swapped for a new conversion. `isStale` is split into `contentChanged` (send a new
+file) and `editedSince`. Entries without `detailsWritten` are compared with the file's own title and
+authors. PDFs and TXTs hold no details the Kindle reads, so an edit does not re-send them.
+
+**PDFs.** `PDFConverter` (PDFKit, Core Graphics) extracts; `PDFLayout` infers structure and is pure,
+so it is tested with made-up lines. Its thresholds were tuned on 22 real PDFs with
+"paragraphs starting in lower case" as the error measure. Pictures are found by scanning the page's
+operators and rendered from the page, which sidesteps every PDF image codec. No OCR.
+
 **Dates.** The library table's "Added" is calibre's `timestamp`. "On Kindle" comes from
 `SyncPlan.onDeviceSince`: the manifest's `sentAt` for our sends, else the device file's
 modification date (calibre's copy time). Our writes stamp the file with the send time.

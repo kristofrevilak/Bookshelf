@@ -139,9 +139,20 @@ private struct ConversionSettingsTab: View {
                 Toggle("Save converted books to the library", isOn: $preferences.saveConversionsToLibrary)
                     .disabled(preferences.conversionTarget != .azw3)
             } footer: {
-                Text("When a book is sent from its EPUB, FB2 or CBZ, its AZW3 is added to the book in your library — as calibre does — instead of only being cached. Books already on the Kindle are never converted again.")
+                Text("Books you add get an AZW3 in your library straight away, next to the original file. Off, they are converted when sent and only cached.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Toggle("Convert PDFs", isOn: $preferences.convertPDFs)
+            } footer: {
+                Text("Turns a PDF's text into a book that reflows, with its chapters and pictures. Turn off to send PDFs as they are, for example when the layout matters. Scans without text always stay PDFs.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .onChange(of: preferences.convertPDFs) {
+                Task { await model.refreshPlan() }
             }
 
             LabeledContent("Cache location") {

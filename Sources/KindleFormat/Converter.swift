@@ -10,16 +10,21 @@ public enum Converter {
     public enum ConversionError: Error, LocalizedError {
         case unsupported(String)
         case emptyBook
+        /// Pages are pictures with no text behind them: nothing to reflow.
+        case scannedPDF
+        case lockedPDF
 
         public var errorDescription: String? {
             switch self {
             case .unsupported(let ext): return "Nothing to convert: format \(ext)"
             case .emptyBook: return "No text found in the book"
+            case .scannedPDF: return "This PDF is a scan without text, so it stays a PDF"
+            case .lockedPDF: return "This PDF is password-protected"
             }
         }
     }
 
-    public static let convertibleExtensions = ["epub", "cbz", "fb2"]
+    public static let convertibleExtensions = ["epub", "cbz", "fb2", "pdf"]
 
     public static func canConvert(_ url: URL) -> Bool {
         convertibleExtensions.contains(url.pathExtension.lowercased())
@@ -47,6 +52,7 @@ public enum Converter {
         case "epub": return try readEPUB(source)
         case "cbz": return try readComic(source)
         case "fb2": return try readFB2(source)
+        case "pdf": return try PDFConverter.read(source)
         default: throw ConversionError.unsupported(source.pathExtension)
         }
     }

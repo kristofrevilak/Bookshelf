@@ -14,7 +14,8 @@ public let preferredKindleFormats = ["KFX", "AZW3", "AZW"]
 public let fallbackKindleFormats = ["MOBI", "PRC", "PDF", "TXT"]
 
 /// Formats Bookshelf can turn into one the Kindle opens, best first.
-public let convertibleFormats = ["EPUB", "FB2", "CBZ"]
+/// PDF is last: it is reflowed by guesswork, so any real ebook source beats it.
+public let convertibleFormats = ["EPUB", "FB2", "CBZ", "PDF"]
 
 public struct SendItem: Sendable {
     public let book: Book
@@ -28,12 +29,18 @@ public struct SendItem: Sendable {
     /// changed, so the old copy is deleted rather than left behind as an orphan.
     public var replaces: String?
 
+    /// When the copy being updated first arrived, so a details update does not reset it.
+    public var arrived: Date?
+
     public var needsConversion: Bool { conversion != nil }
 
     public enum Reason: String, Sendable {
         case new = "new"
         case changed = "changed"
         case missingOnDevice = "gone from device"
+        /// Only the title, authors or other details changed: they are written into the copy
+        /// already on the Kindle, whose text — and so the reading position — stays as it is.
+        case details = "details edited"
     }
 }
 
@@ -51,6 +58,10 @@ public struct SyncPlan: Sendable {
     /// sent it. calibre's or matched ones: the file's modification date, which is when calibre
     /// copied it there.
     public var onDeviceSince: [String: Date] = [:]
+    /// Filled in after a sync: titles that could not be converted and were left out, and PDFs
+    /// that could not be converted (scans) and went over as they are.
+    public var skipped: [String] = []
+    public var sentAsPDF: [String] = []
 
     public struct OrphanDetail: Sendable, Hashable {
         public var title: String?
@@ -92,6 +103,11 @@ public final class SyncEngine {
     public var conversionTarget = ConversionTarget.default
     /// Settings ▸ Sync ▸ Fix cover thumbnails. Only has an effect on USB-drive Kindles.
     public var writesThumbnails = true
+    /// Settings ▸ Conversion ▸ Convert PDFs.
+    public var convertsPDFs = true
+    /// What the last `execute` could not convert; see `SyncPlan.skipped` and `.sentAsPDF`.
+    public private(set) var skipped: [String] = []
+    public private(set) var sentAsPDF: [String] = []
 
     /// Where `bookshelf-sync --apply` and the app's "back up before first sync" setting both pull
     /// documents/ to, by default — one constant so the two agree without either hardcoding it.
@@ -261,20 +277,31 @@ public final class SyncEngine {
                     ? entry.sentAt : existing.modified
             }
 
+            // What goes over may be another format than what was there — a PDF since converted
+            // to AZW3 — and must not go out under the old extension.
+            let wanted = target?.fileExtension ?? format.format.lowercased()
+            let renames = (filename as NSString).pathExtension.lowercased() != wanted
+            let sendName = renames ? "\((filename as NSString).deletingPathExtension).\(wanted)" : filename
+
             guard let entry, let existing else {
                 plan.send.append(SendItem(
-                    book: book, format: format, filename: filename,
+                    book: book, format: format, filename: sendName,
                     reason: entry == nil ? .new : .missingOnDevice,
                     conversion: target
                 ))
                 continue
             }
 
-            if retarget || Self.isStale(entry: entry, deviceFile: existing, book: book, format: format) {
+            if retarget || Self.contentChanged(entry: entry, deviceFile: existing, format: format) {
+                plan.send.append(SendItem(
+                    book: book, format: format, filename: sendName,
+                    reason: .changed, conversion: target,
+                    replaces: retarget || renames ? entry.filename : nil
+                ))
+            } else if detailsChanged(entry: entry, deviceFile: existing, book: book) {
                 plan.send.append(SendItem(
                     book: book, format: format, filename: filename,
-                    reason: .changed, conversion: target,
-                    replaces: retarget ? entry.filename : nil
+                    reason: .details, arrived: plan.onDeviceSince[book.uuid]
                 ))
             } else {
                 plan.upToDate.append(book)
@@ -319,17 +346,59 @@ public final class SyncEngine {
         return deleted
     }
 
+    /// Writes the library's details into the copy already on the Kindle. The file keeps its
+    /// name, its id and every byte of its text, which is what the reading position depends on —
+    /// so this works on calibre's copies too, which are never replaced by a new conversion.
+    private func updateDetails(_ item: SendItem, in manifest: inout DeviceManifest) throws {
+        guard var entry = manifest.entries[item.book.uuid] else { return }
+        let current = Data(try device.readDocument(named: item.filename))
+        let patched = MOBIMetadataPatcher.patched(current, with: EbookMetadata(book: item.book)) ?? current
+        if patched != current {
+            try device.writeDocument(Array(patched), named: item.filename, modified: Date())
+        }
+        // The cover may be what was edited; it is shown from the thumbnail.
+        if let thumbnail = try? writeThumbnail(for: item.book, bookBytes: patched) { entry.thumbnail = thumbnail }
+        entry.deviceSize = Int64(patched.count)
+        entry.sourceModified = item.book.lastModified
+        entry.detailsWritten = true
+        if entry.sentAt <= .distantPast.addingTimeInterval(1), let arrived = item.arrived { entry.sentAt = arrived }
+        manifest.entries[item.book.uuid] = entry
+    }
+
     /// A device copy is stale when the file on the device is not the one we recorded,
     /// when the library file changed size, or when the book's metadata was edited after
     /// the copy was sent. Byte size alone is not enough: calibre rewrites EXTH metadata
     /// during transfer, so its copies differ from the library file by a few bytes.
     static func isStale(entry: DeviceManifest.Entry, deviceFile: DeviceFile, book: Book, format: BookFormat) -> Bool {
+        contentChanged(entry: entry, deviceFile: deviceFile, format: format) || editedSince(entry, book: book)
+    }
+
+    /// The book itself is different: a new file has to go over.
+    static func contentChanged(entry: DeviceManifest.Entry, deviceFile: DeviceFile, format: BookFormat) -> Bool {
         if entry.deviceSize > 0, entry.deviceSize != Int64(deviceFile.size) { return true }
         if let sourceSize = entry.sourceSize, sourceSize != format.size { return true }
-        if let sourceModified = entry.sourceModified, book.lastModified > sourceModified.addingTimeInterval(1) {
-            return true
-        }
         return false
+    }
+
+    static func editedSince(_ entry: DeviceManifest.Entry, book: Book) -> Bool {
+        entry.sourceModified.map { book.lastModified > $0.addingTimeInterval(1) } ?? false
+    }
+
+    /// Only the details differ. Asked of formats that can hold them: a PDF or TXT on the device
+    /// has nowhere the Kindle reads them from, so an edit is no reason to send it again.
+    ///
+    /// A copy from before details were written into files is compared by what it says about
+    /// itself, which also covers books matched on the device, whose send date is unknown.
+    private func detailsChanged(entry: DeviceManifest.Entry, deviceFile: DeviceFile, book: Book) -> Bool {
+        let ext = (deviceFile.filename as NSString).pathExtension.lowercased()
+        guard Self.thumbnailExtensions.contains(ext) else { return false }
+        if Self.editedSince(entry, book: book) { return true }
+        guard entry.detailsWritten != true, device.readsPartially,
+              let prefix = try? device.readDocumentPrefix(named: deviceFile.filename, length: Self.identityPrefixLength),
+              let summary = MOBIReader.recordZeroSummary(of: Data(prefix)), let title = summary.title
+        else { return false }
+        let details = EbookMetadata(book: book)
+        return title != details.title || (!details.authors.isEmpty && summary.authors != details.authors)
     }
 
     /// True when the device copy was converted to a different format than the one now wanted.
@@ -342,7 +411,10 @@ public final class SyncEngine {
     /// replacing it is a new file the Kindle may not tie back to its reading progress.
     static func needsRetarget(entry: DeviceManifest.Entry, target: ConversionTarget?) -> Bool {
         guard let target, convertibleFormats.contains(entry.format.uppercased()) else { return false }
-        return (entry.filename as NSString).pathExtension.lowercased() != target.fileExtension
+        let ext = (entry.filename as NSString).pathExtension.lowercased()
+        // A PDF that went over as a PDF is a book being read, not a conversion to redo.
+        guard ext != "pdf" else { return false }
+        return ext != target.fileExtension
     }
 
     /// The same name under a different extension. Only the extension changes, so the `.sdr`
@@ -353,11 +425,15 @@ public final class SyncEngine {
     }
 
     /// What to send for a book, and what to convert it to on the way: the Kindle's own formats
-    /// as they are; else an EPUB/FB2/CBZ converted to `conversionTarget`; else MOBI, PDF or TXT
-    /// as they are. `nil` when the Kindle can do nothing with any of the book's formats.
+    /// as they are; else an EPUB/FB2/CBZ converted to `conversionTarget`; else a MOBI as it is;
+    /// else a PDF converted, unless that is switched off; else PDF or TXT as they are. `nil` when the Kindle can do nothing with any of the book's formats.
     public func sendChoice(for book: Book) -> (BookFormat, ConversionTarget?)? {
         if let format = Self.first(of: preferredKindleFormats, in: book) { return (format, nil) }
-        if let format = convertibleFormat(for: book) { return (format, conversionTarget) }
+        if let format = convertibleFormat(for: book), format.format.uppercased() != "PDF" {
+            return (format, conversionTarget)
+        }
+        if let format = Self.first(of: ["MOBI", "PRC"], in: book) { return (format, nil) }
+        if convertsPDFs, let format = book.format("PDF") { return (format, conversionTarget) }
         if let format = Self.first(of: fallbackKindleFormats, in: book) { return (format, nil) }
         return nil
     }
@@ -423,6 +499,8 @@ public final class SyncEngine {
         shouldStop: (() -> Bool)? = nil
     ) throws -> DeviceManifest {
         var updated = manifest
+        skipped = []
+        sentAsPDF = []
 
         for (index, item) in plan.send.enumerated() {
             if shouldStop?() == true { break }
@@ -433,17 +511,36 @@ public final class SyncEngine {
             }
             onProgress?(Progress(item: item, index: index, total: plan.send.count))
 
-            // EPUB, FB2 and CBZ become an AZW3 or a MOBI first; the result is cached on disk.
-            let source = if let target = item.conversion {
-                try conversionCache.converted(
-                    for: item.book, source: item.format, target: target, in: library.root
-                )
-            } else {
-                item.book.url(of: item.format, in: library.root)
+            if item.reason == .details {
+                try updateDetails(item, in: &updated)
+                continue
             }
-            guard let data = FileManager.default.contents(atPath: source.path(percentEncoded: false)) else {
+
+            // EPUB, FB2, CBZ and PDF become an AZW3 or a MOBI first; the result is cached on
+            // disk. One book that will not convert must not stop the rest: a PDF goes over as
+            // it is, anything else is left out and reported.
+            var filename = item.filename
+            var source = item.book.url(of: item.format, in: library.root)
+            if let target = item.conversion {
+                do {
+                    source = try conversionCache.converted(
+                        for: item.book, source: item.format, target: target, in: library.root
+                    )
+                } catch where item.format.format.uppercased() == "PDF" {
+                    filename = "\((item.filename as NSString).deletingPathExtension).pdf"
+                    sentAsPDF.append(item.book.title)
+                } catch {
+                    skipped.append(item.book.title)
+                    continue
+                }
+            }
+            guard let original = FileManager.default.contents(atPath: source.path(percentEncoded: false)) else {
                 throw SyncError.fileMissing(source)
             }
+            // The Kindle shows what the file says about itself, so the library's title, authors
+            // and the rest go into the outgoing copy. The library's own file is left alone.
+            let withDetails = MOBIMetadataPatcher.patched(original, with: EbookMetadata(book: item.book))
+            let data = withDetails ?? original
 
             // Conversion is the slow non-USB step; checking again here means cancelling
             // during it does not still cost a full upload.
@@ -454,24 +551,25 @@ public final class SyncEngine {
             // an orphan. .sdr sidecars are named after the stem, not the extension, so reading
             // progress and annotations survive the rename untouched. writeDocument replaces a
             // file of the same name by itself.
-            if let replaced = item.replaces, replaced.caseInsensitiveCompare(item.filename) != .orderedSame {
+            if let replaced = item.replaces, replaced.caseInsensitiveCompare(filename) != .orderedSame {
                 try device.deleteDocument(named: replaced)
             }
             // Stamped with the send time: the file date is what "On Kindle" shows for a copy
             // the manifest has no send date for.
-            try device.writeDocument(Array(data), named: item.filename, modified: Date())
+            try device.writeDocument(Array(data), named: filename, modified: Date())
 
             // Best effort: a missing cover must not fail the book it belongs to.
             let thumbnail = try? writeThumbnail(for: item.book, bookBytes: data)
 
             updated.entries[item.book.uuid] = DeviceManifest.Entry(
-                filename: item.filename,
+                filename: filename,
                 deviceSize: Int64(data.count),
                 sourceSize: item.format.size,
                 sourceModified: item.book.lastModified,
                 format: item.format.format,
                 sentAt: Date(),
-                thumbnail: thumbnail
+                thumbnail: thumbnail,
+                detailsWritten: withDetails != nil
             )
         }
 

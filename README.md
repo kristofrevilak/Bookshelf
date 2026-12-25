@@ -49,6 +49,10 @@ Metadata editor with live catalogue search:
   `system/thumbnails/` and put back on every connect when the firmware deletes it (it does, after
   looking the cover up on Amazon and finding nothing). USB-drive Kindles; Settings ▸ Sync ▸ Fix
   cover thumbnails.
+- **Reflows PDFs** — paragraphs, chapters, footnotes and pictures are worked out from the page layout
+  and written as an AZW3. Scans without a text layer stay PDFs. Settings ▸ Conversion ▸ Convert PDFs.
+- **Edits reach the Kindle** — title, authors and the other details are written into the copy that is
+  sent, and into copies already there, without touching their text or reading position.
 - **Converts to AZW3 on demand** — Library ▸ Convert to AZW3 (`⇧⌘K`, or the context menu) stores the
   AZW3 in the book's folder and in `metadata.db`, the way calibre's Convert does, so it is a real
   format of the book from then on.

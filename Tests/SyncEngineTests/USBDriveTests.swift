@@ -454,3 +454,117 @@ private func makeAZW3(asin: String?, cover: Data? = nil, title: String = "Thumbn
     let sent = try #require(after.onDeviceSince[new.uuid])
     #expect(sent >= start.addingTimeInterval(-1))
 }
+
+// MARK: - Edited details
+
+/// Editing a book updates the copy on the Kindle in place. The one here is calibre's MOBI of a
+/// book the library only has as EPUB: it must stay that very file — name, id, text — because the
+/// reading position belongs to it.
+@Test func editedDetailsReachTheCopyOnTheKindle() throws {
+    let temp = FileManager.default.temporaryDirectory.appending(path: "bookshelf-details-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+    let root = try makeKindleVolume()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = try CalibreLibraryStore.create(at: temp.appending(path: "Library"))
+    let epub = temp.appending(path: "b.epub")
+    try Data("not really an epub".utf8).write(to: epub)
+    var book = try store.add(fileAt: epub, metadata: NewBook(title: "Ubik", authors: ["Dick"]))
+    let onKindle = root.appending(path: "documents/Dick - Ubik.mobi")
+    try makeAZW3(asin: "old-id", title: "Ubik", authors: ["Dick"]).write(to: onKindle)
+
+    let engine = SyncEngine(library: store, device: try VolumeKindleStorage(root: root))
+    engine.writesThumbnails = false
+    func plan() throws -> SyncPlan {
+        let books = try store.books()
+        return try engine.plan(books: books, manifest: engine.reconciledManifest(books: books))
+    }
+    func sync() throws {
+        _ = try engine.execute(try plan(), manifest: engine.reconciledManifest(books: try store.books()))
+    }
+    #expect(try plan().isEmpty)
+    // Records the match, as the first sync does.
+    try engine.saveManifest(engine.reconciledManifest(books: try store.books()))
+
+    book.title = "Ubik (novel)"
+    book.authors = ["Philip K. Dick"]
+    try store.update(book)
+    let edited = try plan()
+    #expect(edited.send.map(\.reason) == [.details])
+    #expect(edited.send.first?.conversion == nil)
+    try sync()
+
+    let summary = try #require(MOBIReader.recordZeroSummary(of: try Data(contentsOf: onKindle)))
+    #expect(summary.title == "Ubik (novel)")
+    #expect(summary.authors == ["Philip K. Dick"])
+    #expect(summary.asin == "old-id")
+    #expect(try plan().isEmpty)
+
+    // And once more, now that the entry has been stamped.
+    Thread.sleep(forTimeInterval: 1.2)
+    book.title = "Ubik again"
+    try store.update(book)
+    #expect(try plan().send.map(\.reason) == [.details])
+}
+
+/// A new book goes over with the library's details, not the ones its file came with.
+@Test func sentBooksCarryTheLibrarysDetails() throws {
+    let temp = FileManager.default.temporaryDirectory.appending(path: "bookshelf-sent-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+    let root = try makeKindleVolume()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try CalibreLibraryStore.create(at: temp.appending(path: "Library"))
+    let file = temp.appending(path: "x.azw3")
+    try makeAZW3(asin: nil, title: "scan_0042", authors: ["lcussen"]).write(to: file)
+    let book = try store.add(fileAt: file, metadata: NewBook(title: "Proper Title", authors: ["Proper Author"]))
+
+    let engine = SyncEngine(library: store, device: try VolumeKindleStorage(root: root))
+    engine.writesThumbnails = false
+    let books = try store.books()
+    let manifest = try engine.execute(engine.plan(books: books, manifest: DeviceManifest()), manifest: DeviceManifest())
+    let name = try #require(manifest.entries[book.uuid]?.filename)
+    let sent = Data(try engine.device.readDocument(named: name))
+    let summary = try #require(MOBIReader.recordZeroSummary(of: sent))
+    #expect(summary.title == "Proper Title")
+    #expect(summary.authors == ["Proper Author"])
+    #expect(summary.asin == book.uuid)
+    #expect(try engine.plan(books: books, manifest: engine.loadManifest()).isEmpty)
+}
+
+/// A PDF on the Kindle stays put until the book is converted; then the AZW3 takes its place
+/// under its own extension. One that cannot be converted goes over as it is.
+@Test func convertedBookReplacesItsPDF() throws {
+    let temp = FileManager.default.temporaryDirectory.appending(path: "bookshelf-pdf-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+    let root = try makeKindleVolume()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try CalibreLibraryStore.create(at: temp.appending(path: "Library"))
+    let pdf = temp.appending(path: "s.pdf")
+    try Data("%PDF-1.4 nothing in here".utf8).write(to: pdf)
+    var book = try store.add(fileAt: pdf, metadata: NewBook(title: "Simulacra", authors: ["Baudrillard"]))
+
+    let engine = SyncEngine(library: store, device: try VolumeKindleStorage(root: root))
+    engine.writesThumbnails = false
+    engine.conversionCache = ConversionCache(directory: temp.appending(path: "converted"))
+    func plan() throws -> SyncPlan { try engine.plan(books: try store.books(), manifest: engine.loadManifest()) }
+
+    #expect(try plan().send.first?.conversion == .azw3)
+    _ = try engine.execute(try plan(), manifest: engine.loadManifest())
+    #expect(engine.sentAsPDF == ["Simulacra"])
+    #expect(try engine.loadManifest().entries[book.uuid]?.filename == "Simulacra - Baudrillard.pdf")
+    #expect(try plan().isEmpty)
+
+    let azw3 = temp.appending(path: "s.azw3")
+    try makeAZW3(asin: book.uuid, title: "Simulacra", authors: ["Baudrillard"]).write(to: azw3)
+    book = try store.addFormat(fileAt: azw3, to: book)
+    let item = try #require(try plan().send.first)
+    #expect(item.filename == "Simulacra - Baudrillard.azw3")
+    #expect(item.replaces == "Simulacra - Baudrillard.pdf")
+    _ = try engine.execute(try plan(), manifest: engine.loadManifest())
+    let names = try engine.documentsChildren().map(\.filename).filter { $0.hasPrefix("Simulacra") }
+    #expect(names == ["Simulacra - Baudrillard.azw3"])
+    #expect(try plan().isEmpty)
+}
